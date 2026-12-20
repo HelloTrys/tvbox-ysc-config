@@ -9,8 +9,8 @@
   3. 校验返回内容是否为合法的 TVBox/影视仓 单仓配置（包含 sites/spiders/lives 等字段）
      或 多仓订阅（顶层含 urls 数组）
   4. 将每个源的最新配置保存到 output/<id>.json
-  5. 生成多仓订阅文件 output/多仓订阅.json（可直接填进影视仓的"订阅"或"多仓"）
-  6. 生成聚合单仓 output/单仓聚合.json（所有源 sites/lives/parses 合并去重）
+  5. 生成多仓订阅文件 output/multi.json（可直接填进影视仓的"订阅"或"多仓"）
+  6. 生成聚合单仓 output/single.json（所有源 sites/lives/parses 合并去重）
   7. 生成 shields 徽章 output/shield.json，并把各源状态写回 README
 兼容：本脚本同时兼容 GitHub Actions 自动运行 与 本地手动运行。
 在 GitHub Actions 中，环境变量 GITHUB_REPOSITORY 会被自动注入（格式 owner/repo），
@@ -21,6 +21,7 @@
 import datetime
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
@@ -171,6 +172,16 @@ def _merge_list(fetched, field):
     return out
 
 
+
+def clean_display_name(name, fallback=""):
+    """显示名只留纯文字：去掉 emoji、装饰符号和标点，只保留中英文、数字和空格。"""
+    text = re.sub(r"[^0-9A-Za-z\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+", " ", str(name or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    if text:
+        return text
+    fb = re.sub(r"[^0-9A-Za-z\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+", " ", str(fallback or ""))
+    return re.sub(r"\s+", " ", fb).strip()
+
 def merge_configs(fetched):
     """把多个单仓配置合并成一个聚合单仓：
     - 以第一个成功源为基底（保留 spider/logo/wallpaper 等）
@@ -182,7 +193,7 @@ def merge_configs(fetched):
         return None
     _base_sid, base_name, base = fetched[0]
     merged = {}
-    skip = {"sites", "lives", "parses", "doh", "rules", "flags", "exts", "ads"}
+    skip = {"sites", "lives", "parses", "doh", "rules", "flags", "exts", "ads", "wallpaper", "logo"}
     for k, v in base.items():
         if k not in skip:
             merged[k] = v
@@ -209,10 +220,61 @@ def merge_configs(fetched):
                 s = dict(s)
                 s["key"] = new_key
             sites.append(s)
+
+    # 清理源自带的引流广告名（只改显示名，不动 key/api，功能保留）：
+    # 肥猫源把豆瓣站和推送站改名成「QQ频道：肥猫宝贝」，解析里也有「公众号：肥猫宝贝」
+    cleaned_sites = []
+    for s in sites:
+        name = str(s.get("name") or "")
+        if "QQ频道" in name or "肥猫宝贝" in name:
+            s = dict(s)
+            if s.get("key") == "豆瓣":
+                s["name"] = "豆瓣推荐"
+            elif s.get("key") == "push_agent":
+                s["name"] = "推送"
+            else:
+                s["name"] = name.replace("QQ频道：肥猫宝贝", "").strip("┃ ") or s.get("key") or "站点"
+        cleaned_sites.append(s)
+    sites = cleaned_sites
+    # 站点名只留纯文字，去掉 emoji 和装饰符号
+    plain_sites = []
+    for s in sites:
+        s = dict(s)
+        s["name"] = clean_display_name(s.get("name"), s.get("key") or "站点")
+        plain_sites.append(s)
+    sites = plain_sites
     merged["sites"] = sites
 
     for field in ("lives", "parses", "doh", "rules", "flags", "exts"):
         merged[field] = _merge_list(fetched, field)
+
+    # 解析接口里的引流名同样只改显示名
+    cleaned_parses = []
+    for item in merged.get("parses", []):
+        if isinstance(item, dict) and "肥猫宝贝" in str(item.get("name") or ""):
+            item = dict(item)
+            item["name"] = "解析"
+        cleaned_parses.append(item)
+    merged["parses"] = cleaned_parses
+
+    # 直播组、解析接口的名字同样只留纯文字
+    for field in ("lives", "parses"):
+        cleaned = []
+        for item in merged.get(field, []):
+            if isinstance(item, dict) and item.get("name"):
+                item = dict(item)
+                item["name"] = clean_display_name(item.get("name"), "直播" if field == "lives" else "解析")
+            if isinstance(item, dict) and isinstance(item.get("channels"), list):
+                item = dict(item)
+                channels = []
+                for ch in item["channels"]:
+                    if isinstance(ch, dict) and ch.get("name"):
+                        ch = dict(ch)
+                        ch["name"] = clean_display_name(ch.get("name"), "直播")
+                    channels.append(ch)
+                item["channels"] = channels
+            cleaned.append(item)
+        merged[field] = cleaned
 
     return merged
 
@@ -289,7 +351,7 @@ def main() -> int:
         or os.environ.get("REPO")
         or DEFAULT_REPO
     )
-    raw_base = f"https://gh-proxy.org/https://raw.githubusercontent.com/{repo}/main/output"
+    raw_base = os.environ.get("TVBOX_BASE_URL") or "https://tv.471223.xyz/output"
 
     status = {"updated_at": now_str, "repo": repo, "sources": []}
     subscriptions = []
@@ -357,17 +419,23 @@ def main() -> int:
         time.sleep(SOURCE_INTERVAL)
 
     # 生成多仓订阅文件（影视仓"订阅/多仓"格式）
-    sub_path = os.path.join(OUTPUT_DIR, "多仓订阅.json")
+    sub_path = os.path.join(OUTPUT_DIR, "multi.json")
     with open(sub_path, "w", encoding="utf-8") as f:
         json.dump({"urls": subscriptions}, f, ensure_ascii=False, indent=2)
 
     # 生成聚合单仓文件（把所有成功源的 sites/lives/parses 合并成一个单仓）
     merged = merge_configs(fetched)
-    merged_path = os.path.join(OUTPUT_DIR, "单仓聚合.json")
+    merged_path = os.path.join(OUTPUT_DIR, "single.json")
     if merged is not None:
         with open(merged_path, "w", encoding="utf-8") as f:
             json.dump(merged, f, ensure_ascii=False, indent=2)
         print(f"聚合单仓：{merged_path}（共 {len(merged.get('sites', []))} 个站点）")
+
+    # 清理旧的中文文件名（已改用英文名 multi.json / single.json，提高各软件兼容性）
+    for legacy in ("多仓订阅.json", "单仓聚合.json"):
+        legacy_path = os.path.join(OUTPUT_DIR, legacy)
+        if os.path.exists(legacy_path):
+            os.remove(legacy_path)
 
     # 生成更新状态文件（时间取全部抓取完成之后）
     status["updated_at"] = datetime.datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
