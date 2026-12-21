@@ -160,7 +160,7 @@ def _merge_list(fetched, field):
     for _sid, _name, data in fetched:
         for item in data.get(field, []) or []:
             if isinstance(item, dict):
-                ident = item.get("name") or item.get("url") or json.dumps(
+                ident = item.get("url") or item.get("name") or json.dumps(
                     item, ensure_ascii=False, sort_keys=True
                 )
             else:
@@ -197,6 +197,10 @@ def merge_configs(fetched):
     for k, v in base.items():
         if k not in skip:
             merged[k] = v
+    # 壁纸：必应每日一图 1920x1080（16:9）API，每天自动换一张
+    merged["wallpaper"] = (
+        "https://bing.biturl.top/?resolution=1920x1080&format=image&index=0&mkt=zh-CN"
+    )
     merged["warningText"] = (
         f"本配置由 {len(fetched)} 个公开源自动聚合（含{base_name}等），仅供学习交流，请勿商用"
     )
@@ -243,6 +247,18 @@ def merge_configs(fetched):
         s["name"] = clean_display_name(s.get("name"), s.get("key") or "站点")
         plain_sites.append(s)
     sites = plain_sites
+    # 同一站点被多个源重复收录时只留一个，减轻打开时的加载量
+    seen_sites = set()
+    unique_sites = []
+    for s in sites:
+        ext = s.get("ext")
+        ext_key = ext if isinstance(ext, str) else json.dumps(ext, ensure_ascii=False, sort_keys=True)
+        ident = (s.get("api"), ext_key, s.get("jar"))
+        if ident in seen_sites:
+            continue
+        seen_sites.add(ident)
+        unique_sites.append(s)
+    sites = unique_sites
     merged["sites"] = sites
 
     for field in ("lives", "parses", "doh", "rules", "flags", "exts"):
@@ -256,6 +272,12 @@ def merge_configs(fetched):
             item["name"] = "解析"
         cleaned_parses.append(item)
     merged["parses"] = cleaned_parses
+
+    # 去掉相对路径的直播源（合并后指向不存在的本地文件，只会拖慢加载）
+    merged["lives"] = [
+        item for item in merged.get("lives", [])
+        if not (isinstance(item, dict) and str(item.get("url") or "").startswith("./"))
+    ]
 
     # 直播组、解析接口的名字同样只留纯文字
     for field in ("lives", "parses"):
@@ -421,14 +443,14 @@ def main() -> int:
     # 生成多仓订阅文件（影视仓"订阅/多仓"格式）
     sub_path = os.path.join(OUTPUT_DIR, "multi.json")
     with open(sub_path, "w", encoding="utf-8") as f:
-        json.dump({"urls": subscriptions}, f, ensure_ascii=False, indent=2)
+        json.dump({"urls": subscriptions}, f, ensure_ascii=False, separators=(",", ":"))
 
     # 生成聚合单仓文件（把所有成功源的 sites/lives/parses 合并成一个单仓）
     merged = merge_configs(fetched)
     merged_path = os.path.join(OUTPUT_DIR, "single.json")
     if merged is not None:
         with open(merged_path, "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=2)
+            json.dump(merged, f, ensure_ascii=False, separators=(",", ":"))
         print(f"聚合单仓：{merged_path}（共 {len(merged.get('sites', []))} 个站点）")
 
     # 清理旧的中文文件名（已改用英文名 multi.json / single.json，提高各软件兼容性）
