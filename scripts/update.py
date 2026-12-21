@@ -298,6 +298,18 @@ def merge_configs(fetched):
             cleaned.append(item)
         merged[field] = cleaned
 
+    # 直播只保留 CCTV，其他直播组注释掉不显示（想恢复全部直播就删掉下面这段覆盖）
+    # merged["lives"] = _merge_list(fetched, "lives")  # 全部直播组（综合直播/肥猫/咪咕/一起看等）
+    merged["lives"] = [
+        {
+            "name": "CCTV",
+            "type": 0,
+            "url": "https://cdn.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_cctv.m3u8",
+            "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
+            "logo": "https://epg.112114.xyz/logo/{name}.png",
+        }
+    ]
+
     return merged
 
 
