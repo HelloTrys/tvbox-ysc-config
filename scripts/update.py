@@ -197,9 +197,9 @@ def merge_configs(fetched):
     for k, v in base.items():
         if k not in skip:
             merged[k] = v
-    # 壁纸：动漫横屏（16:9）随机图 API，每次打开随机一张（4K 源在客户端加载不出来，已换回稳定源）
+    # 壁纸：用户提供的固定动漫图（原图未压缩，放在自己域名下，客户端可缓存）
     merged["wallpaper"] = (
-        "https://t.mwm.moe/pc"
+        "https://tv.471223.xyz/output/wallpaper.jpg"
     )
     merged["warningText"] = (
         f"本配置由 {len(fetched)} 个公开源自动聚合（含{base_name}等），仅供学习交流，请勿商用"
