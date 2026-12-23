@@ -259,6 +259,8 @@ def merge_configs(fetched):
         seen_sites.add(ident)
         unique_sites.append(s)
     sites = unique_sites
+    # 砍掉爬虫包是相对路径的站点：合并后地址失效，加载/搜索时只会等超时
+    sites = [s for s in sites if not str(s.get("jar") or "").startswith("./")]
     merged["sites"] = sites
 
     for field in ("lives", "parses", "doh", "rules", "flags", "exts"):
@@ -313,6 +315,17 @@ def merge_configs(fetched):
 
     return merged
 
+
+
+def make_lite(merged, limit=150):
+    """精简版：只留可搜索站点前 limit 个 + 豆瓣/推送等功能站，解析只留前 20 个，打开更快。"""
+    lite = dict(merged)
+    head = [s for s in merged.get("sites", []) if s.get("key") in ("豆瓣", "push_agent")]
+    rest = [s for s in merged.get("sites", []) if s.get("searchable") == 1 and s not in head]
+    lite["sites"] = (head + rest)[:limit]
+    lite["parses"] = (merged.get("parses") or [])[:20]
+    lite["warningText"] = "精简版配置（只留常用站点，打开更快），仅供学习交流，请勿商用"
+    return lite
 
 README_PATH = os.path.join(ROOT, "README.md")
 STATUS_START = "<!-- STATUS_START -->"
@@ -465,6 +478,11 @@ def main() -> int:
         with open(merged_path, "w", encoding="utf-8") as f:
             json.dump(merged, f, ensure_ascii=False, separators=(",", ":"))
         print(f"聚合单仓：{merged_path}（共 {len(merged.get('sites', []))} 个站点）")
+        lite = make_lite(merged)
+        lite_path = os.path.join(OUTPUT_DIR, "lite.json")
+        with open(lite_path, "w", encoding="utf-8") as f:
+            json.dump(lite, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"精简单仓：{lite_path}（共 {len(lite.get('sites', []))} 个站点）")
 
     # 清理旧的中文文件名（已改用英文名 multi.json / single.json，提高各软件兼容性）
     for legacy in ("多仓订阅.json", "单仓聚合.json"):
