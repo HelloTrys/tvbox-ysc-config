@@ -153,11 +153,23 @@ def fetch_config(url: str) -> dict:
     raise last_err
 
 
+def resolve_jar_spec(spec, base_url):
+    """把 jar 地址解析成绝对地址：相对路径按源配置 URL 解析，
+    保留 ;md5; 后缀。已是 http(s) 的原样返回。"""
+    if not spec or not isinstance(spec, str):
+        return spec
+    url, sep, md5 = spec.partition(";md5;")
+    url = url.strip()
+    if url and not url.startswith(("http://", "https://")) and base_url:
+        url = urllib.parse.urljoin(idn_encode(base_url), url)
+    return url + (sep + md5 if sep else "")
+
+
 def _merge_list(fetched, field):
     """合并各源中的列表字段（lives/parses/doh 等），按 name/url 去重。"""
     seen = set()
     out = []
-    for _sid, _name, data in fetched:
+    for _sid, _name, data, _url in fetched:
         for item in data.get(field, []) or []:
             if isinstance(item, dict):
                 ident = item.get("url") or item.get("name") or json.dumps(
@@ -187,11 +199,11 @@ def merge_configs(fetched):
     - 以第一个成功源为基底（保留 spider/logo/wallpaper 等）
     - sites 按 key 去重，重复 key 加源 id 前缀
     - lives/parses/doh/rules/flags/exts 等列表合并去重
-    fetched: [(sid, name, data_dict), ...]
+    fetched: [(sid, name, data_dict, source_url), ...]
     """
     if not fetched:
         return None
-    _base_sid, base_name, base = fetched[0]
+    _base_sid, base_name, base, _base_url = fetched[0]
     merged = {}
     skip = {"sites", "lives", "parses", "doh", "rules", "flags", "exts", "ads", "wallpaper", "logo"}
     for k, v in base.items():
@@ -207,10 +219,24 @@ def merge_configs(fetched):
 
     seen_keys = set()
     sites = []
-    for sid, _name, data in fetched:
+    for sid, _name, data, source_url in fetched:
+        # 每个源有自己的 spider jar：聚合后顶层只剩基底源的一份，
+        # 必须给 csp 站点写上所属源的 jar，否则绝大多数站找不到类。
+        own_spider = resolve_jar_spec(data.get("spider"), source_url)
         for s in data.get("sites", []) or []:
             if not isinstance(s, dict):
                 continue
+            s = dict(s)
+            if str(s.get("api") or "").startswith("csp_"):
+                jar = s.get("jar")
+                # 标记站点自带 jar：去重时仍按原语义区分（聚合补的 jar 不参与）
+                s["_own_jar"] = jar
+                if jar and not str(jar).startswith("./"):
+                    # 站点自带 jar（相对路径按源配置解析；./ 开头的
+                    # 保持原样，后面统一砍掉以维持精简）
+                    s["jar"] = resolve_jar_spec(jar, source_url)
+                elif not jar and own_spider:
+                    s["jar"] = own_spider
             key = s.get("key")
             if key is None:
                 key = json.dumps(s, ensure_ascii=False, sort_keys=True)
@@ -253,12 +279,14 @@ def merge_configs(fetched):
     for s in sites:
         ext = s.get("ext")
         ext_key = ext if isinstance(ext, str) else json.dumps(ext, ensure_ascii=False, sort_keys=True)
-        ident = (s.get("api"), ext_key, s.get("jar"))
+        ident = (s.get("api"), ext_key, s.get("_own_jar"))
         if ident in seen_sites:
             continue
         seen_sites.add(ident)
         unique_sites.append(s)
     sites = unique_sites
+    for s in sites:
+        s.pop("_own_jar", None)
     # 砍掉爬虫包是相对路径的站点：合并后地址失效，加载/搜索时只会等超时
     sites = [s for s in sites if not str(s.get("jar") or "").startswith("./")]
     merged["sites"] = sites
@@ -426,7 +454,7 @@ def main() -> int:
                 subscriptions.append(
                     {"name": name, "url": f"{raw_base}/{sid}.json"}
                 )
-                fetched.append((sid, name, data))
+                fetched.append((sid, name, data, url))
                 ok_count += 1
                 saved = True
                 print(f"[OK]   {name} <- {url}")
@@ -449,7 +477,7 @@ def main() -> int:
                         subscriptions.append(
                             {"name": name, "url": f"{raw_base}/{sid}.json"}
                         )
-                        fetched.append((sid, name, cached))
+                        fetched.append((sid, name, cached, urls[0] if urls else None))
                         entry["ok"] = True
                         entry["cached"] = True
                         entry["used_url"] = "(缓存)"
